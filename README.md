@@ -2,7 +2,7 @@
 
 # Farse
 [![NuGet](https://img.shields.io/nuget/v/Farse.svg?label=NuGet)](https://www.nuget.org/packages/Farse)
-> Simple, explicit JSON parsing for F# using System.Text.Json.
+> Simple, explicit JSON parsing for F#
 
 Inspired by [Thoth.Json](https://github.com/thoth-org/Thoth.Json) and its composability.
 
@@ -21,7 +21,7 @@ dotnet package add Farse
 The benchmarks can be found [here](https://github.com/tommililja/Farse/blob/main/src/Farse.Benchmarks/Benchmarks.fs).
 
 ```shell
-BenchmarkDotNet v0.15.8, macOS Tahoe 26.5.2 (25F84) [Darwin 25.5.0]
+BenchmarkDotNet v0.15.8, macOS 27.0.1 (26A434) [Darwin 27.0.0]
 Apple M1 Pro, 1 CPU, 8 logical and 8 physical cores
 .NET SDK 10.0.302
   [Host]     : .NET 10.0.10 (10.0.10, 10.0.1026.32716), Arm64 RyuJIT armv8.0-a DEBUG
@@ -31,15 +31,15 @@ Apple M1 Pro, 1 CPU, 8 logical and 8 physical cores
 ```shell
 | Method                 | Mean     | Ratio | Gen0     | Gen1    | Allocated | Alloc Ratio |
 |----------------------- |---------:|------:|---------:|--------:|----------:|------------:|
-| System.Text.Json       | 140.2 us |  0.88 |   7.0801 |  0.7324 |  44.63 KB |        0.81 |
-| Farse                  | 159.3 us |  1.00 |   8.7891 |  1.2207 |  54.80 KB |        1.00 |
-| System.Text.Json*      | 121.9 us |  0.77 |  10.9863 |  1.4648 |  67.47 KB |        1.23 |
-| Newtonsoft.Json*       | 221.9 us |  1.39 |  41.5039 |  5.6152 | 254.46 KB |        4.64 |
-| Thoth.System.Text.Json | 241.6 us |  1.52 |  67.6270 | 16.8457 | 416.76 KB |        7.60 |
-| Newtonsoft.Json        | 270.5 us |  1.70 |  88.3789 | 34.6680 | 542.18 KB |        9.89 |
-| Thoth.Json.Net         | 374.0 us |  2.35 | 113.2813 | 33.2031 | 696.61 KB |       12.71 |
+| System.Text.Json       | 139.3 us |  0.90 |   7.0801 |  0.7324 |  44.63 KB |        0.81 |
+| Farse                  | 155.5 us |  1.00 |   8.7891 |  1.2207 |   54.8 KB |        1.00 |
+| System.Text.Json*      | 120.7 us |  0.78 |  10.9863 |  1.4648 |  67.47 KB |        1.23 |
+| Newtonsoft.Json*       | 220.2 us |  1.42 |  41.5039 |  5.6152 | 254.46 KB |        4.64 |
+| Thoth.System.Text.Json | 241.6 us |  1.55 |  67.6270 | 16.8457 | 416.76 KB |        7.60 |
+| Newtonsoft.Json        | 269.8 us |  1.74 |  88.3789 | 34.6680 | 542.18 KB |        9.89 |
+| Thoth.Json.Net         | 373.2 us |  2.40 | 113.2813 | 33.2031 | 696.61 KB |       12.71 |
 
-* Serialization
+* Automatic deserialization
 ```
 
 ## Example
@@ -136,7 +136,7 @@ module User =
         }
 ```
 
-> Note: The custom parsers are defined under the same module name as included parsers.
+> Note: Custom parsers are defined in a Parse module, alongside the built-in ones.
 
 For the types:
 
@@ -305,6 +305,67 @@ Parser yielded 1 error[s].
      = "202612-25T10:30:00Z"
 ```
 
+## Recursive parsers
+
+The `parser` builder is lazy, so a parser can reference itself:
+
+```fsharp
+type Tree =
+    | Leaf of int
+    | Branch of Tree * Tree
+
+let rec tree =
+    Parse.oneOf "type" [
+        "leaf",
+            parser {
+                let! value = Prop.get "value" Parse.int
+                return Leaf value
+            }
+        "branch",
+            parser {
+                let! left = Prop.get "left" tree
+                let! right = Prop.get "right" tree
+                return Branch (left, right)
+            }
+    ]
+```
+
+Parsers can also reference each other:
+
+```fsharp
+type Value = {
+    Id: string
+    Fields: Field array
+}
+
+and Field = {
+    Name: string
+    Values: Value array
+}
+
+let rec value =
+    parser {
+        let! id = Prop.get "id" Parse.string
+        and! fields = Prop.get "fields" (Parse.array field)
+        return { Id = id; Fields = fields }
+    }
+
+and field =
+    parser {
+        let! name = Prop.get "name" Parse.string
+        and! values = Prop.get "values" (Parse.array value)
+        return { Name = name; Values = values }
+    }
+```
+
+Functions avoid the compiler warnings but impact performance:
+
+```fsharp
+let rec tree () = ...
+```
+
+> Note: Recursive references must be used inside a `parser { }` block.
+
 ## One-of
 
 For objects with a string discriminator:
@@ -321,7 +382,7 @@ let! x =
     match disc with
     | "a" -> "prop" &= a
     | "b" -> "prop" &= b
-    | x -> Parser.fail $"Discriminator '%s{x}' is missing a parser."
+    | x -> Parser.fail $"Unknown discriminator '%s{x}'."
 ```
 
 We can also try each `Parser` in order:
@@ -345,6 +406,7 @@ Validation can also be combined with sequences:
 ```fsharp
 let! tags = "tags" &= list tag
 let! tags = "tags" &= list (refine string Tag.fromString)
+let! tags = "tags" &= list (verify string (String.IsNullOrWhiteSpace >> not) "Tag was empty.")
 ```
 
 ### Errors
@@ -358,7 +420,7 @@ Parser yielded 1 error[s].
     at $.age
      | Tried parsing 'Age.
      | The minimum age is 12.
-     = 10
+     = 10uy
 ```
 
 Tag:
@@ -377,7 +439,7 @@ Parser yielded 1 error[s].
 
 We can create JSON structures using the [`Json`](https://github.com/tommililja/Farse/blob/main/src/Farse/Json.fs) type.
 
-An example of building an object and converting it to an indented string:
+This example builds an object and converts it to an indented string:
 
 ```fsharp
 open Farse
@@ -403,6 +465,7 @@ module User =
     let asJsonString =
         asJson >> Json.asString Indented
 ```
+> Note: JNum uses implicit conversions. Use JNum.number<int> to be explicit.
 
 Which is the same as:
 
@@ -413,7 +476,7 @@ let asJson user =
         "name", JStr user.Name
         "age",
             user.Age
-            |> Option.map (Age.asByte >> JNum)
+            |> Option.map (Age.asByte >> JNum.number)
             |> Option.defaultValue JNil
         "email", JStr (Email.asString user.Email)
         "profiles",
@@ -436,7 +499,6 @@ let asJson user =
             |> JArr
     ]
 ```
-> Note: Use JNum<'a> and JNum.option<'a, 'b> to be explicit.
 
 ### Comparison
 
@@ -475,8 +537,7 @@ Parsing a `Stream` asynchronously:
 ```fsharp
 task {
     let! result = Json.fromStreamAsync token stream
-
-    return Result.defaultWith (_.Message >> failwith) result
+    return result |> Result.defaultWith (_.Message >> failwith)
 }
 ```
 
@@ -487,7 +548,7 @@ Converting a `Json` to a string:
 ```fsharp
 type JsonFormat =
     | Indented
-    | Custom of JsonSerializerOptions
+    | Custom of JsonWriterOptions
     | Raw
 ```
 
@@ -531,13 +592,18 @@ With the available information:
 
 ```fsharp
 type ParseError = {
-    Path: JsonPath          // The full JSON path where the error occurred.
-    Element: JsonElement    // The element that was parsed.
-    Index: int option       // If the error occurred directly in an array.
+    Path: JsonPath          // Path where the error occurred.
+    Index: int option       // Index in the innermost array.
     Details: string         // Parsing or validation error details.
-    Value: string option    // Parsing succeeded, but validation failed.
-    Type: Type              // The Type that was being parsed.
-    Exn: exn option         // The exception if one occurred.
+    Value: string option    // Raw JSON value or the parsed value.
+    Type: Type              // Type that was being parsed.
+    Exn: exn option         // Exception, if one occurred.
 }
 ```
-> Note: Farse does not throw exceptions unless something unexpected occurs.
+> Note: Farse should not throw exceptions unless something unexpected occurs.
+
+## Contributing
+
+Bug reports, feature requests, and pull requests are welcome.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).

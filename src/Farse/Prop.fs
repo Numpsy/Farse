@@ -5,9 +5,9 @@ open System.Text.Json
 
 module Prop =
 
-    let inline private createPath array =
+    let inline private createPath (array:string array) =
         array
-        |> Array.map (sprintf ".%s")
+        |> Array.map JsonPath.segment
         |> String.concat String.Empty
         |> JsonPath
 
@@ -36,13 +36,13 @@ module Prop =
                         errors
                         |> List.map (ParseError.withProp name)
                         |> Error
-                | _, prop ->
-                    prop
-                    |> ParseError.required (JsonPath.prop name) typeof<'r>
+                | _ ->
+                    typeof<'r>
+                    |> ParseError.required (JsonPath.prop name)
                     |> Error.list
             | _ ->
                 element
-                |> ParseError.expectedKind ExpectedKind.Object JsonPath.empty typeof<'r>
+                |> ParseError.expected ExpectedKind.Object JsonPath.empty typeof<'r>
                 |> Error.list
         )
 
@@ -51,7 +51,7 @@ module Prop =
             match element.ValueKind with
             | Kind.Object ->
                 match element.TryGetProperty(name) with
-                | true, prop when prop.isNotNull ->
+                | true, prop when not prop.isNull ->
                     match parse prop with
                     | Ok x -> Ok <| Some x
                     | Error errors ->
@@ -59,9 +59,10 @@ module Prop =
                         |> List.map (ParseError.withProp name)
                         |> Error
                 | _ -> Ok None
+            | Kind.Null -> Ok None
             | _ ->
                 element
-                |> ParseError.expectedKind ExpectedKind.Object JsonPath.empty typeof<'r>
+                |> ParseError.expected ExpectedKind.Object JsonPath.empty typeof<'r>
                 |> Error.list
         )
 
@@ -79,18 +80,19 @@ module Prop =
                         |> List.map (ParseError.withProp name)
                         |> Error
                 | _ -> Ok None
+            | Kind.Null -> Ok None
             | _ ->
                 element
-                |> ParseError.expectedKind ExpectedKind.Object JsonPath.empty typeof<'r>
+                |> ParseError.expected ExpectedKind.Object JsonPath.empty typeof<'r>
                 |> Error.list
         )
 
     let private traverse path (Parser parse) : Parser<'r> =
-        Parser (fun element ->
-            match fold path element with
+        Parser (fun root ->
+            match fold path root with
             | element, count when element.isUndefined ->
-                element
-                |> ParseError.required (select path count) typeof<'r>
+                typeof<'r>
+                |> ParseError.required (select path count)
                 |> Error.list
             | element, count when count = path.Length ->
                 match parse element with
@@ -104,7 +106,7 @@ module Prop =
                     |> Error
             | element, count ->
                 element
-                |> ParseError.expectedKind ExpectedKind.Object (select path count) typeof<'r>
+                |> ParseError.expected ExpectedKind.Object (select path count) typeof<'r>
                 |> Error.list
         )
 
@@ -124,7 +126,7 @@ module Prop =
                     |> Error
             | element, count ->
                 element
-                |> ParseError.expectedKind ExpectedKind.Object (select path count) typeof<'r>
+                |> ParseError.expected ExpectedKind.Object (select path count) typeof<'r>
                 |> Error.list
         )
 
@@ -145,28 +147,48 @@ module Prop =
                     |> Error
             | element, count ->
                 element
-                |> ParseError.expectedKind ExpectedKind.Object (select path count) typeof<'r>
+                |> ParseError.expected ExpectedKind.Object (select path count) typeof<'r>
                 |> Error.list
         )
 
     /// <summary>Parses a required property.</summary>
+    /// <remarks>
+    ///     Property names are matched with ordinal, case-sensitive comparison.
+    ///     The last occurrence is chosen when duplicate properties exist.
+    ///     Use <c>"prop\.prop2"</c> to escape periods in property names.
+    /// </remarks>
+    /// <exception cref="System.ArgumentException">Thrown when the path is null, or a path with periods has an empty segment.</exception>
     /// <example><code>let! int = Prop.get "prop.prop2" Parse.int</code></example>
     let get path parser =
         match path with
         | Prop name -> parse name parser
         | Path path -> traverse path parser
+        | Invalid -> invalidArg (nameof path) $"Path '%s{String.nullable path}' was invalid."
 
     /// <summary>Parses an optional property.</summary>
+    /// <remarks>
+    ///     Property names are matched with ordinal, case-sensitive comparison.
+    ///     The last occurrence is chosen when duplicate properties exist.
+    ///     Use <c>"prop\.prop2"</c> to escape periods in property names.
+    /// </remarks>
+    /// <exception cref="System.ArgumentException">Thrown when the path is null, or a path with periods has an empty segment.</exception>
     /// <example><code>let! int = Prop.tryGet "prop.prop2" Parse.int</code></example>
     let tryGet path parser =
         match path with
         | Prop name -> tryParse name parser
         | Path path -> tryTraverse path parser
+        | Invalid -> invalidArg (nameof path) $"Path '%s{String.nullable path}' was invalid."
 
-    /// <summary>Parses an optional property.</summary>
-    /// <remarks>Distinguishes between a missing property and a null value.</remarks>
+    /// <summary>Parses an optional property, distinguishing between a missing property and a null value.</summary>
+    /// <remarks>
+    ///     Property names are matched with ordinal, case-sensitive comparison.
+    ///     The last occurrence is chosen when duplicate properties exist.
+    ///     Use <c>"prop\.prop2"</c> to escape periods in property names.
+    /// </remarks>
+    /// <exception cref="System.ArgumentException">Thrown when the path is null, or a path with periods has an empty segment.</exception>
     /// <example><code>let! int = Prop.tryGet2 "prop.prop2" Parse.int</code></example>
     let tryGet2 path parser =
         match path with
         | Prop name -> tryParse2 name parser
         | Path path -> tryTraverse2 path parser
+        | Invalid -> invalidArg (nameof path) $"Path '%s{String.nullable path}' was invalid."

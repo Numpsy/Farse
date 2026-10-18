@@ -1,6 +1,7 @@
 ﻿Parser yielded 1 error[s].
 
   Error[0]:
-    at $
+    at $.a['b.c'].d
      | Tried parsing 'int.
-     | Expected Object, but got Null.
+     | Expected Number, but got String.
+     = "1"

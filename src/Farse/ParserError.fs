@@ -3,14 +3,21 @@ namespace Farse
 open System
 open System.Text.Json
 
-[<NoComparison>]
+/// <summary>Represents an error when a <c>Parser</c> fails.</summary>
+[<NoComparison; NoEquality>]
 type ParseError = {
+    /// <summary>Path where the error occurred.</summary>
     Path: JsonPath
-    Element: JsonElement
+    /// <summary>Index in the innermost array.</summary>
     Index: int option
+    /// <summary>Parsing or validation error details.</summary>
     Details: string
+    /// <summary>Raw JSON value or the parsed value.</summary>
+    /// <remarks>Excludes arrays and objects.</remarks>
     Value: string option
+    /// <summary>Type that was being parsed.</summary>
     Type: Type
+    /// <summary>Exception, if one occurred.</summary>
     Exn: exn option
 }
 
@@ -25,17 +32,17 @@ module ParseError =
         append (JsonPath.prop name) x
 
     let internal withIndex n x =
-        append (JsonPath.index n) x
+        let index = x.Index |> Option.orElse (Some n)
+        { append (JsonPath.index n) x with Index = index }
 
     let internal withPath path x =
         append path x
 
     // Errors
 
-    let internal required path type' element  =
+    let internal required path type' =
         {
             Path = path
-            Element = JsonElement.clone element
             Index = None
             Details = "Missing required property."
             Value = None
@@ -43,10 +50,9 @@ module ParseError =
             Exn = None
         }
 
-    let internal validation value details type' element =
+    let internal invalid value details type' =
         {
             Path = JsonPath.empty
-            Element = JsonElement.clone element
             Index = None
             Details = details
             Value = Some value
@@ -54,54 +60,49 @@ module ParseError =
             Exn = None
         }
 
-    let internal invalid details type' element =
+    let internal details details type' element =
         {
             Path = JsonPath.empty
-            Element = JsonElement.clone element
             Index = None
             Details = details
-            Value = None
+            Value = JsonElement.tryGetValue element
             Type = type'
             Exn = None
         }
 
-    let internal invalidEx (exn:exn) type' element =
+    let internal exn (exn:exn) type' element =
         {
             Path = JsonPath.empty
-            Element = JsonElement.clone element
             Index = None
             Details = exn.Message
-            Value = None
+            Value = JsonElement.tryGetValue element
             Type = type'
             Exn = Some exn
         }
 
-    let internal expectedKind expected path type' element =
+    let internal expected expected path type' (element:JsonElement) =
         {
             Path = path
-            Element = JsonElement.clone element
             Index = None
             Details = $"Expected %s{ExpectedKind.asString expected}, but got %s{Kind.asString element.ValueKind}."
-            Value = None
+            Value = JsonElement.tryGetValue element
             Type = type'
             Exn = None
         }
 
-    let internal expectedValue actual expected type' element =
+    let internal prop name details type' element =
         {
-            Path = JsonPath.empty
-            Element = JsonElement.clone element
+            Path = JsonPath.prop name
             Index = None
-            Details = $"Expected %A{expected}, but got %A{actual}."
-            Value = None
+            Details = details
+            Value = JsonElement.tryGetValue element
             Type = type'
             Exn = None
         }
 
-    let internal invalidIndex n type' element =
+    let internal index n type' =
         {
             Path = JsonPath.index n
-            Element = JsonElement.clone element
             Index = Some n
             Details = "Index was out of range."
             Value = None
@@ -109,85 +110,51 @@ module ParseError =
             Exn = None
         }
 
-    let internal invalidTuple actual expected type' element =
-        {
-            Path = JsonPath.empty
-            Element = JsonElement.clone element
-            Index = None
-            Details = $"Expected a tuple of %i{expected}, but got %i{actual}."
-            Value = None
-            Type = type'
-            Exn = None
-        }
-
-    let internal missingParser disc type' element =
-        {
-            Path = JsonPath.empty
-            Element = JsonElement.clone element
-            Index = None
-            Details = $"Discriminator '%s{disc}' is missing a parser."
-            Value = None
-            Type = type'
-            Exn = None
-        }
-
-    let internal attempt parsers type' element =
-        {
-            Path = JsonPath.empty
-            Element = JsonElement.clone element
-            Index = None
-            Details = $"Tried %i{parsers} parsers without success."
-            Value = None
-            Type = type'
-            Exn = None
-        }
-
-    let internal emptyParsers type' element =
-        {
-            Path = JsonPath.empty
-            Element = JsonElement.clone element
-            Index = None
-            Details = "No parsers given."
-            Value = None
-            Type = type'
-            Exn = None
-        }
-
-    let internal duplicateKey key type' element =
-        {
-            Path = JsonPath.prop key
-            Element = JsonElement.clone element
-            Index = None
-            Details = "Duplicate key."
-            Value = None
-            Type = type'
-            Exn = None
-        }
-
     /// <summary>Converts a <c>ParseError</c> to a formatted <c>string</c>.</summary>
     /// <example><code>let string = ParseError.asString error</code></example>
+    /// <returns>
+    /// <code>
+    ///     at $.prop[1].prop2
+    ///      | Tried parsing 'Type.
+    ///      | Error details.
+    ///      = "value"
+    /// </code>
+    /// </returns>
     let asString error =
-        string {
+        multiline {
             $"at %s{JsonPath.asString error.Path}"
             $" | Tried parsing '%s{Type.getName error.Type}."
 
-            if String.isNotEmpty error.Details then
+            if !String.IsNullOrWhiteSpace error.Details then
                 $" | %s{error.Details}"
 
             error.Value
-            |> Option.orElse (JsonElement.tryGetValue error.Element)
             |> Option.map (sprintf " = %s")
         }
 
-[<NoComparison>]
+/// <summary>Represents the result of a failed <c>Parser</c>.</summary>
+[<NoComparison; NoEquality>]
 type ParserError =
+    /// <summary>The JSON document could not be parsed.</summary>
     | Json of exn
+    /// <summary>A list of <c>ParseError</c> that occurred.</summary>
     | Errors of ParseError list
 
 module ParserError =
 
     /// <summary>Converts a <c>ParserError</c> to a formatted <c>string</c>.</summary>
     /// <example><code>let string = ParserError.asString error</code></example>
+    /// <returns>
+    /// <code>
+    ///     Parser yielded 1 error[s].
+    /// &#160;
+    ///     Error[0]:
+    ///       at $.prop[1].prop2
+    ///        | Tried parsing 'Type.
+    ///        | Error details.
+    ///        = "value"
+    /// </code>
+    /// </returns>
     let asString error =
         match error with
         | Json exn -> $"Could not parse JSON: %s{exn.Message}"

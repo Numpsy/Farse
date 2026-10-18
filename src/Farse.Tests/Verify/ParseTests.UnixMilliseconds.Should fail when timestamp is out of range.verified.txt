@@ -3,5 +3,5 @@
   Error[0]:
     at $
      | Tried parsing 'DateTimeOffset.
-     | Expected a DateTimeOffset string.
-     = "2025-05-13T17:28:4502:00"
+     | Unix timestamp was out of range.
+     = 99999999999999999

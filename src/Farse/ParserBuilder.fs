@@ -10,9 +10,15 @@ module ParserBuilder =
 
         member inline _.ReturnFrom(x) = x
 
-        member inline _.Delay([<InlineIfLambda>] fn) = fn ()
-
         member inline _.Zero() = from ()
+
+        member inline _.Combine(a:Parser<unit>, fn:unit -> Parser<'r>) = bind fn a
+
+        member inline _.Delay(fn) = fn
+
+        member _.Run(fn) =
+            let deferred = lazy (fn ())
+            Parser (fun element -> run element deferred.Value)
 
         member inline _.Bind(x, [<InlineIfLambda>] fn) = bind fn x
 
@@ -22,8 +28,8 @@ module ParserBuilder =
                 | Ok a, Ok b -> fn (a, b) |> run element
                 | a, b ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
                     ]
             )
 
@@ -33,9 +39,9 @@ module ParserBuilder =
                 | Ok a, Ok b, Ok c -> fn (a, b, c) |> run element
                 | a, b, c ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
-                        match c with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
+                        yield! Error.toList c
                     ]
             )
 
@@ -45,10 +51,10 @@ module ParserBuilder =
                 | Ok a, Ok b, Ok c, Ok d -> fn (a, b, c, d) |> run element
                 | a, b, c, d ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
-                        match c with Error e -> yield! e | _ -> ()
-                        match d with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
+                        yield! Error.toList c
+                        yield! Error.toList d
                     ]
             )
 
@@ -58,11 +64,11 @@ module ParserBuilder =
                 | Ok a, Ok b, Ok c, Ok d, Ok e -> fn (a, b, c, d, e) |> run element
                 | a, b, c, d, e ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
-                        match c with Error e -> yield! e | _ -> ()
-                        match d with Error e -> yield! e | _ -> ()
-                        match e with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
+                        yield! Error.toList c
+                        yield! Error.toList d
+                        yield! Error.toList e
                     ]
             )
 
@@ -79,8 +85,8 @@ module ParserBuilder =
                 | Ok a, Ok b -> Ok <| fn (a, b)
                 | a, b ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
                     ]
             )
 
@@ -90,9 +96,9 @@ module ParserBuilder =
                 | Ok a, Ok b, Ok c -> Ok <| fn (a, b, c)
                 | a, b, c ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
-                        match c with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
+                        yield! Error.toList c
                     ]
             )
 
@@ -102,10 +108,10 @@ module ParserBuilder =
                 | Ok a, Ok b, Ok c, Ok d -> Ok <| fn (a, b, c, d)
                 | a, b, c, d ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
-                        match c with Error e -> yield! e | _ -> ()
-                        match d with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
+                        yield! Error.toList c
+                        yield! Error.toList d
                     ]
             )
 
@@ -115,11 +121,11 @@ module ParserBuilder =
                 | Ok a, Ok b, Ok c, Ok d, Ok e -> Ok <| fn (a, b, c, d, e)
                 | a, b, c, d, e ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
-                        match c with Error e -> yield! e | _ -> ()
-                        match d with Error e -> yield! e | _ -> ()
-                        match e with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
+                        yield! Error.toList c
+                        yield! Error.toList d
+                        yield! Error.toList e
                     ]
             )
 
@@ -129,8 +135,8 @@ module ParserBuilder =
                 | Ok a, Ok b -> Ok (a, b)
                 | a, b ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
                     ]
             )
 
@@ -140,9 +146,9 @@ module ParserBuilder =
                 | Ok a, Ok b, Ok c -> Ok (a, b, c)
                 | a, b, c ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
-                        match c with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
+                        yield! Error.toList c
                     ]
             )
 
@@ -152,10 +158,10 @@ module ParserBuilder =
                 | Ok a, Ok b, Ok c, Ok d -> Ok (a, b, c, d)
                 | a, b, c, d ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
-                        match c with Error e -> yield! e | _ -> ()
-                        match d with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
+                        yield! Error.toList c
+                        yield! Error.toList d
                     ]
             )
 
@@ -165,12 +171,34 @@ module ParserBuilder =
                 | Ok a, Ok b, Ok c, Ok d, Ok e -> Ok (a, b, c, d, e)
                 | a, b, c, d, e ->
                     Error [
-                        match a with Error e -> yield! e | _ -> ()
-                        match b with Error e -> yield! e | _ -> ()
-                        match c with Error e -> yield! e | _ -> ()
-                        match d with Error e -> yield! e | _ -> ()
-                        match e with Error e -> yield! e | _ -> ()
+                        yield! Error.toList a
+                        yield! Error.toList b
+                        yield! Error.toList c
+                        yield! Error.toList d
+                        yield! Error.toList e
                     ]
             )
 
+    /// <summary>Builds a <c>Parser</c> by combining parsers.</summary>
+    /// <remarks>
+    ///     The body is lazy, evaluated on first use and then reused.
+    ///     Code before the first <c>let!</c> or <c>do!</c> therefore only runs once.
+    ///     Use <c>and!</c> to collect errors instead of returning on the first.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    ///     let parser =
+    ///         parser {
+    ///             let! x = "x" &amp;= Parse.int
+    ///             and! y = "y" &amp;= Parse.int
+    /// &#160;
+    ///             do! "z" &amp;= Parse.unit
+    /// &#160;
+    ///             if x = 0 then
+    ///                 do! Parser.fail "Parser failed."
+    /// &#160;
+    ///             return x + y
+    ///         }
+    /// </code>
+    /// </example>
     let parser = ParserBuilder()

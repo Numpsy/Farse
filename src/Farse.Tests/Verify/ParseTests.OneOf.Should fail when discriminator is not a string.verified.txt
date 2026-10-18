@@ -1,7 +1,7 @@
 ﻿Parser yielded 1 error[s].
 
   Error[0]:
-    at $
+    at $.type
      | Tried parsing 'string.
-     | Invalid regex '^[0-9+$'.
-     = "abc"
+     | Expected String, but got Number.
+     = 1

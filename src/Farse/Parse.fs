@@ -9,29 +9,63 @@ open System.Net.Mail
 open System.Numerics
 open System.Text.Json
 open System.Text.RegularExpressions
+open Microsoft.FSharp.Core.CompilerServices
 
 module Parse =
 
-    let inline private message<'r> article =
-        $"Expected %s{article} %s{Type.getName typeof<'r>}."
+    // Currently only used for numbers.
+    let inline private expected<'a> kind =
+        $"Expected %s{Type.articleOf<'a>} %s{Type.getName typeof<'a>} %s{kind}."
 
-    let inline private customInternal fn expectedKind : Parser<'r> =
+    let inline private validateFormat name format ([<InlineIfLambda>] fn) =
+        if String.IsNullOrWhiteSpace(format) then
+            invalidArg name "Format was null or empty."
+
+        try fn format |> ignore
+        with :? FormatException as exn ->
+            raise <| ArgumentException($"Format '%s{format}' was invalid.", name, exn)
+
+    let inline private customError ([<InlineIfLambda>] fn) expectedKind : Parser<'r> =
         Parser (fun element ->
             match expectedKind with
-            | ExpectedKind.Any
-            | Equals element.ValueKind ->
-                try fn element
-                with ex ->
-                    element
-                    |> ParseError.invalidEx ex typeof<'r>
-                    |> Error.list
+            | IsExpectedKind element -> fn element
             | _ ->
                 element
-                |> ParseError.expectedKind expectedKind JsonPath.empty typeof<'r>
+                |> ParseError.expected expectedKind JsonPath.empty typeof<'r>
                 |> Error.list
         )
 
-    /// <summary>Creates a custom <c>Parser</c>.</summary>
+    let inline private stringError ([<InlineIfLambda>] fn) expectedKind : Parser<'r> =
+        Parser (fun element ->
+            match expectedKind with
+            | IsExpectedKind element ->
+                match fn element with
+                | Ok x -> Ok x
+                | Error msg ->
+                    element
+                    |> ParseError.details msg typeof<'r>
+                    |> Error.list
+            | _ ->
+                element
+                |> ParseError.expected expectedKind JsonPath.empty typeof<'r>
+                |> Error.list
+        )
+
+    let inline private fromTuple ([<InlineIfLambda>] fn) expectedKind : Parser<'r> =
+        customError (fun element ->
+            match fn element with
+            | true, x -> Ok x
+            | false, _ ->
+                element
+                |> ParseError.details (expected<'r> "number") typeof<'r>
+                |> Error.list
+        ) expectedKind
+
+    /// <summary>Creates a custom <c>Parser</c> for <c>'r</c>.</summary>
+    /// <remarks>
+    ///     The given <c>fn</c> is not invoked unless the element's kind matches <c>expectedKind</c>.
+    ///     Exceptions thrown by <c>fn</c> are caught and returned as an error.
+    /// </remarks>
     /// <example>
     /// <code>
     ///     let parser =
@@ -44,90 +78,95 @@ module Parse =
     /// </code>
     /// </example>
     let custom fn expectedKind : Parser<'r> =
-        customInternal (fun element ->
-            match fn element with
-            | Ok x -> Ok x
-            | Error msg ->
+        Parser (fun element ->
+            match expectedKind with
+            | IsExpectedKind element ->
+                try match fn element with
+                    | Ok x -> Ok x
+                    | Error msg ->
+                        element
+                        |> ParseError.details msg typeof<'r>
+                        |> Error.list
+                with ex when not (ex :? OutOfMemoryException) ->
+                    element
+                    |> ParseError.exn ex typeof<'r>
+                    |> Error.list
+            | _ ->
                 element
-                |> ParseError.invalid msg typeof<'r>
+                |> ParseError.expected expectedKind JsonPath.empty typeof<'r>
                 |> Error.list
-        ) expectedKind
+        )
 
     // Basic types
 
-    let inline private tryParse article fn : Result<'r, _> =
-        match fn () with
-        | true, x -> Ok x
-        | _ -> Error <| message<'r> article
-
     /// <summary>Parses a number as <c>System.Int32</c>.</summary>
     /// <example><code>let! int = "prop" &amp;= Parse.int</code></example>
-    let int = custom (_.TryGetInt32 >> tryParse An) ExpectedKind.Number
+    let int = fromTuple _.TryGetInt32() ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.Int16</c>.</summary>
     /// <example><code>let! int16 = "prop" &amp;= Parse.int16</code></example>
-    let int16 = custom (_.TryGetInt16 >> tryParse An) ExpectedKind.Number
+    let int16 = fromTuple _.TryGetInt16() ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.Int64</c>.</summary>
     /// <example><code>let! int64 = "prop" &amp;= Parse.int64</code></example>
-    let int64 = custom (_.TryGetInt64 >> tryParse An) ExpectedKind.Number
+    let int64 = fromTuple _.TryGetInt64() ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.Int128</c>.</summary>
     /// <example><code>let! int128 = "prop" &amp;= Parse.int128</code></example>
     let int128 =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetRawText()
             match Int128.TryParse(string, NumberStyles.Integer, CultureInfo.InvariantCulture) with
             | true, int128 -> Ok int128
-            | _ -> Error "Expected an int128."
+            | _ -> Error <| expected<Int128> "number"
         ) ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.UInt16</c>.</summary>
-    /// <example><code>let! uint64 = "prop" &amp;= Parse.uint16</code></example>
-    let uint16 = custom (_.TryGetUInt16 >> tryParse A) ExpectedKind.Number
+    /// <example><code>let! uint16 = "prop" &amp;= Parse.uint16</code></example>
+    let uint16 = fromTuple _.TryGetUInt16() ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.UInt32</c>.</summary>
     /// <example><code>let! uint32 = "prop" &amp;= Parse.uint32</code></example>
-    let uint32 = custom (_.TryGetUInt32 >> tryParse A) ExpectedKind.Number
+    let uint32 = fromTuple _.TryGetUInt32() ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.UInt64</c>.</summary>
     /// <example><code>let! uint64 = "prop" &amp;= Parse.uint64</code></example>
-    let uint64 = custom (_.TryGetUInt64 >> tryParse A) ExpectedKind.Number
+    let uint64 = fromTuple _.TryGetUInt64() ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.UInt128</c>.</summary>
     /// <example><code>let! uint128 = "prop" &amp;= Parse.uint128</code></example>
     let uint128 =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetRawText()
             match UInt128.TryParse(string, NumberStyles.Integer, CultureInfo.InvariantCulture) with
             | true, uint128 -> Ok uint128
-            | _ -> Error "Expected a uint128."
+            | _ -> Error <| expected<UInt128> "number"
         ) ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.Double</c>.</summary>
     /// <example><code>let! float = "prop" &amp;= Parse.float</code></example>
-    let float = custom (_.TryGetDouble >> tryParse A) ExpectedKind.Number
+    let float = fromTuple _.TryGetDouble() ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.Single</c>.</summary>
     /// <example><code>let! float32 = "prop" &amp;= Parse.float32</code></example>
-    let float32 = custom (_.TryGetSingle >> tryParse A) ExpectedKind.Number
+    let float32 = fromTuple _.TryGetSingle() ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.Decimal</c>.</summary>
     /// <example><code>let! decimal = "prop" &amp;= Parse.decimal</code></example>
-    let decimal = custom (_.TryGetDecimal >> tryParse A) ExpectedKind.Number
+    let decimal = fromTuple _.TryGetDecimal() ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.Byte</c>.</summary>
     /// <example><code>let! byte = "prop" &amp;= Parse.byte</code></example>
-    let byte = custom (_.TryGetByte >> tryParse A) ExpectedKind.Number
+    let byte = fromTuple _.TryGetByte() ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.SByte</c>.</summary>
     /// <example><code>let! sbyte = "prop" &amp;= Parse.sbyte</code></example>
-    let sbyte = custom (_.TryGetSByte >> tryParse An) ExpectedKind.Number
+    let sbyte = fromTuple _.TryGetSByte() ExpectedKind.Number
 
     /// <summary>Parses a string as <c>System.Char</c>.</summary>
     /// <example><code>let! char = "prop" &amp;= Parse.char</code></example>
     let char =
-        custom (fun element ->
+        stringError (fun element ->
             match element.GetString() with
             | string when string.Length = 1 -> Ok string[0]
             | _ -> Error "Expected a string length of 1."
@@ -135,42 +174,45 @@ module Parse =
 
     /// <summary>Parses a string as <c>System.String</c>.</summary>
     /// <example><code>let! string = "prop" &amp;= Parse.string</code></example>
-    let string = custom (_.GetString() >> Ok) ExpectedKind.String
+    let string = customError (_.GetString() >> Ok) ExpectedKind.String
 
     /// <summary>Parses a non-empty, non-whitespace string as <c>System.String</c>.</summary>
     /// <example><code>let! string = "prop" &amp;= Parse.stringNonEmpty</code></example>
     let stringNonEmpty =
-        custom (fun element ->
+        stringError (fun element ->
             match element.GetString() with
-            | string when String.isNotEmpty string -> Ok string
-            | _ -> Error "Expected a non-empty string."
+            | Empty -> Error "Expected a non-empty string."
+            | string -> Ok string
         ) ExpectedKind.String
 
     /// <summary>Parses a string as <c>System.String</c> that matches a regular expression.</summary>
+    /// <remarks>Uses <c>RegexOptions.NonBacktracking</c>.</remarks>
+    /// <exception cref="System.ArgumentException">Thrown when the regex is invalid.</exception>
+    /// <exception cref="System.ArgumentNullException">Thrown when the regex is null.</exception>
+    /// <exception cref="System.NotSupportedException">Thrown when the regex is not supported with <c>RegexOptions.NonBacktracking</c>.</exception>
     /// <example><code>let! string = "prop" &amp;= Parse.regex "^[0-9]+$"</code></example>
     let regex ([<StringSyntax("Regex")>] regex:string) =
-        custom (fun element ->
-            try
-                let string = element.GetString()
-                if Regex.IsMatch(string, regex) then Ok string
-                else Error $"Expected the string to match '%s{regex}'."
-            with :? ArgumentException -> Error $"Invalid regex '%s{regex}'."
+        let cached = Regex(regex, RegexOptions.NonBacktracking)
+        stringError (fun element ->
+            let string = element.GetString()
+            if cached.IsMatch(string) then Ok string
+            else Error $"Expected the string to match '%s{regex}'."
         ) ExpectedKind.String
 
     /// <summary>Parses a string as <c>System.Numerics.INumber</c>.</summary>
-    /// <example><code>let! int = "prop" &amp;= Parse.number&lt;int&gt;</code></example>
+    /// <example><code>let! int = "prop" &amp;= Parse.number Parse.int</code></example>
     let number<'r when 'r :> INumber<'r>> (_:Parser<'r>) =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetString()
             match 'r.TryParse(string, NumberStyles.Float, CultureInfo.InvariantCulture) with
             | true, number -> Ok number
-            | _ -> Error "Expected an INumber string."
+            | _ -> Error <| expected<'r> "string"
         ) ExpectedKind.String
 
     /// <summary>Parses a base64 string as <c>System.String</c>.</summary>
     /// <example><code>let! string = "prop" &amp;= Parse.base64String</code></example>
     let base64String =
-        custom (fun element ->
+        stringError (fun element ->
             match element.TryGetBytesFromBase64() with
             | true, _ -> Ok <| element.GetString()
             | _ -> Error "Expected a base64 string."
@@ -179,7 +221,7 @@ module Parse =
     /// <summary>Parses a base64 string as <c>System.Byte array</c>.</summary>
     /// <example><code>let! bytes = "prop" &amp;= Parse.base64Bytes</code></example>
     let base64Bytes =
-        custom (fun element ->
+        stringError (fun element ->
             match element.TryGetBytesFromBase64() with
             | true, bytes -> Ok bytes
             | _ -> Error "Expected a base64 string."
@@ -188,50 +230,51 @@ module Parse =
     /// <summary>Parses a number as <c>System.Numerics.BigInteger</c>.</summary>
     /// <example><code>let! bigint = "prop" &amp;= Parse.bigint</code></example>
     let bigint : Parser<bigint> =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetRawText()
             match BigInteger.TryParse(string, NumberStyles.Integer, CultureInfo.InvariantCulture) with
             | true, bigint -> Ok bigint
-            | _ -> Error "Expected a bigint."
+            | _ -> Error <| expected<bigint> "number"
         ) ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.Half</c>.</summary>
-    /// <remarks>Values outside the valid range are parsed as positive or negative infinity.</remarks>
     /// <example><code>let! half = "prop" &amp;= Parse.half</code></example>
     let half =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetRawText()
             match Half.TryParse(string, NumberStyles.Float, CultureInfo.InvariantCulture) with
-            | true, half -> Ok half
-            | _ -> Error "Expected a Half."
+            | true, half when Half.IsFinite(half) -> Ok half
+            | _ -> Error <| expected<Half> "number"
         ) ExpectedKind.Number
 
     /// <summary>Parses a bool as <c>System.Boolean</c>.</summary>
     /// <example><code>let! bool = "prop" &amp;= Parse.bool</code></example>
-    let bool = custom (_.GetBoolean() >> Ok) ExpectedKind.Bool
+    let bool = customError (_.GetBoolean() >> Ok) ExpectedKind.Bool
 
     /// <summary>Parses a string as <c>System.Guid</c>.</summary>
     /// <example><code>let! guid = "prop" &amp;= Parse.guid</code></example>
     let guid =
-        custom (fun element ->
+        stringError (fun element ->
             match element.TryGetGuid() with
             | true, guid -> Ok guid
             | _ -> Error "Expected a Guid string."
         ) ExpectedKind.String
 
     /// <summary>Parses a string as <c>System.Guid</c> with a specific format.</summary>
+    /// <exception cref="System.ArgumentException">Thrown when the format is null, empty or invalid.</exception>
     /// <example><code>let! guid = "prop" &amp;= Parse.guidExact "N"</code></example>
     let guidExact ([<StringSyntax("GuidFormat")>] format:string) =
-        custom (fun element ->
+        validateFormat (nameof format) format Guid.Empty.ToString
+        stringError (fun element ->
             let string = element.GetString()
             match Guid.TryParseExact(string, format) with
             | true, guid -> Ok guid
-            | _ -> Error $"Expected a Guid string (%s{format})."
+            | _ -> Error $"Expected a Guid '%s{format}' string."
         ) ExpectedKind.String
 
     /// <summary>Parses null as <c>FSharp.Core.Unit</c>.</summary>
     /// <example><code>do! "prop" &amp;= Parse.unit</code></example>
-    let unit = custom (ignore >> Ok) ExpectedKind.Null
+    let unit = customError (ignore >> Ok) ExpectedKind.Null
 
     /// <summary>Always succeeds and returns <c>FSharp.Core.Unit</c>.</summary>
     /// <example><code>do! "prop" &amp;= Parse.none</code></example>
@@ -239,17 +282,17 @@ module Parse =
 
     // Enums
 
-    let inline private parseEnum<'r, 'e when 'r: enum<'e>> article fn =
+    let inline private parseEnum<'r, 'e when 'r: enum<'e>> fn =
         let enumType = typeof<'r>
         match fn () with
         | true, x when Enum.IsDefined(enumType, x) -> Ok <| LanguagePrimitives.EnumOfValue<'e, 'r> x
         | true, _ -> Error $"Expected a value of %s{enumType.Name}."
-        | _ -> Error <| message<'e> article
+        | _ -> Error <| expected<'e> "number"
 
     /// <summary>Parses a string as an <c>Enum</c> type.</summary>
     /// <example><code>let! enum = "prop" &amp;= Parse.enum&lt;Enum&gt;</code></example>
     let enum<'r when 'r :> Enum and 'r : struct and 'r : (new: unit -> 'r)> =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetString()
             let enumType = typeof<'r>
             match Enum.TryParse<'r>(string, true) with
@@ -260,49 +303,49 @@ module Parse =
     /// <summary>Parses a number as a <c>System.Int32 enum</c>.</summary>
     /// <example><code>let! enum = "prop" &amp;= Parse.intEnum&lt;Enum&gt;</code></example>
     let intEnum<'r when 'r : enum<int>> =
-        custom (_.TryGetInt32 >> parseEnum<'r, int> An) ExpectedKind.Number
+        stringError (_.TryGetInt32 >> parseEnum<'r, int>) ExpectedKind.Number
 
     /// <summary>Parses a number as a <c>System.Int16 enum</c>.</summary>
     /// <example><code>let! enum = "prop" &amp;= Parse.int16Enum&lt;Enum&gt;</code></example>
     let int16Enum<'r when 'r : enum<int16>> =
-        custom (_.TryGetInt16 >> parseEnum<'r, int16> An) ExpectedKind.Number
+        stringError (_.TryGetInt16 >> parseEnum<'r, int16>) ExpectedKind.Number
 
     /// <summary>Parses a number as a <c>System.Int64 enum</c>.</summary>
     /// <example><code>let! enum = "prop" &amp;= Parse.int64Enum&lt;Enum&gt;</code></example>
     let int64Enum<'r when 'r : enum<int64>> =
-        custom (_.TryGetInt64 >> parseEnum<'r, int64> An) ExpectedKind.Number
+        stringError (_.TryGetInt64 >> parseEnum<'r, int64>) ExpectedKind.Number
 
     /// <summary>Parses a number as a <c>System.UInt16 enum</c>.</summary>
     /// <example><code>let! enum = "prop" &amp;= Parse.uint16Enum&lt;Enum&gt;</code></example>
     let uint16Enum<'r when 'r : enum<uint16>> =
-        custom (_.TryGetUInt16 >> parseEnum<'r, uint16> A) ExpectedKind.Number
+        stringError (_.TryGetUInt16 >> parseEnum<'r, uint16>) ExpectedKind.Number
 
     /// <summary>Parses a number as a <c>System.UInt32 enum</c>.</summary>
     /// <example><code>let! enum = "prop" &amp;= Parse.uint32Enum&lt;Enum&gt;</code></example>
     let uint32Enum<'r when 'r : enum<uint32>> =
-        custom (_.TryGetUInt32 >> parseEnum<'r, uint32> A) ExpectedKind.Number
+        stringError (_.TryGetUInt32 >> parseEnum<'r, uint32>) ExpectedKind.Number
 
     /// <summary>Parses a number as a <c>System.UInt64 enum</c>.</summary>
     /// <example><code>let! enum = "prop" &amp;= Parse.uint64Enum&lt;Enum&gt;</code></example>
     let uint64Enum<'r when 'r : enum<uint64>> =
-        custom (_.TryGetUInt64 >> parseEnum<'r, uint64> A) ExpectedKind.Number
+        stringError (_.TryGetUInt64 >> parseEnum<'r, uint64>) ExpectedKind.Number
 
     /// <summary>Parses a number as a <c>System.Byte enum</c>.</summary>
     /// <example><code>let! enum = "prop" &amp;= Parse.byteEnum&lt;Enum&gt;</code></example>
     let byteEnum<'r when 'r : enum<byte>> =
-        custom (_.TryGetByte >> parseEnum<'r, byte> A) ExpectedKind.Number
+        stringError (_.TryGetByte >> parseEnum<'r, byte>) ExpectedKind.Number
 
     /// <summary>Parses a number as a <c>System.SByte enum</c>.</summary>
     /// <example><code>let! enum = "prop" &amp;= Parse.sbyteEnum&lt;Enum&gt;</code></example>
     let sbyteEnum<'r when 'r : enum<sbyte>> =
-        custom (_.TryGetSByte >> parseEnum<'r, sbyte> An) ExpectedKind.Number
+        stringError (_.TryGetSByte >> parseEnum<'r, sbyte>) ExpectedKind.Number
 
     // Date and time
 
     /// <summary>Parses a string as <c>System.TimeOnly</c>.</summary>
     /// <example><code>let! timeOnly = "prop" &amp;= Parse.timeOnly</code></example>
     let timeOnly =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetString()
             match TimeOnly.TryParse(string, CultureInfo.InvariantCulture) with
             | true, timeOnly -> Ok timeOnly
@@ -310,19 +353,23 @@ module Parse =
         ) ExpectedKind.String
 
     /// <summary>Parses a string as <c>System.TimeOnly</c> with a specific format.</summary>
+    /// <exception cref="System.ArgumentException">Thrown when the format is null, empty or invalid.</exception>
     /// <example><code>let! timeOnly = "prop" &amp;= Parse.timeOnlyExact "HH:mm:ss"</code></example>
     let timeOnlyExact ([<StringSyntax("TimeOnlyFormat")>] format:string) =
-        custom (fun element ->
+        validateFormat (nameof format) format
+            (fun x -> TimeOnly.MinValue.ToString(x, CultureInfo.InvariantCulture))
+
+        stringError (fun element ->
             let string = element.GetString()
             match TimeOnly.TryParseExact(string, format, CultureInfo.InvariantCulture, DateTimeStyles.None) with
             | true, timeOnly -> Ok timeOnly
-            | _ -> Error $"Expected a TimeOnly string (%s{format})."
+            | _ -> Error $"Expected a TimeOnly '%s{format}' string."
         ) ExpectedKind.String
 
     /// <summary>Parses a string as <c>System.TimeSpan</c>.</summary>
     /// <example><code>let! timeSpan = "prop" &amp;= Parse.timeSpan</code></example>
     let timeSpan =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetString()
             match TimeSpan.TryParse(string, CultureInfo.InvariantCulture) with
             | true, timeSpan -> Ok timeSpan
@@ -330,107 +377,133 @@ module Parse =
         ) ExpectedKind.String
 
     /// <summary>Parses a string as <c>System.TimeSpan</c> with a specific format.</summary>
+    /// <exception cref="System.ArgumentException">Thrown when the format is null, empty or invalid.</exception>
     /// <example><code>let! timeSpan = "prop" &amp;= Parse.timeSpanExact "c"</code></example>
     let timeSpanExact ([<StringSyntax("TimeSpanFormat")>] format:string) =
-        custom (fun element ->
+        validateFormat (nameof format) format
+            (fun x -> TimeSpan.MinValue.ToString(x, CultureInfo.InvariantCulture))
+
+        stringError (fun element ->
             let string = element.GetString()
             match TimeSpan.TryParseExact(string, format, CultureInfo.InvariantCulture) with
             | true, timeSpan -> Ok timeSpan
-            | _ -> Error $"Expected a TimeSpan string (%s{format})."
+            | _ -> Error $"Expected a TimeSpan '%s{format}' string."
         ) ExpectedKind.String
 
-    /// <summary>Parses a string (ISO 8601) as <c>System.DateOnly</c>.</summary>
+    /// <summary>Parses a string as <c>System.DateOnly</c>.</summary>
+    /// <remarks>Expects an <c>ISO 8601</c> string in <c>yyyy-MM-dd</c> format.</remarks>
     /// <example><code>let! dateOnly = "prop" &amp;= Parse.dateOnly</code></example>
     let dateOnly =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetString()
-            match DateOnly.TryParse(string, CultureInfo.InvariantCulture) with
+            match DateOnly.TryParseExact(string, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None) with
             | true, dateOnly -> Ok dateOnly
-            | _ -> Error "Expected a DateOnly string."
+            | _ -> Error "Expected a DateOnly 'yyyy-MM-dd' string."
         ) ExpectedKind.String
 
     /// <summary>Parses a string as <c>System.DateOnly</c> with a specific format.</summary>
+    /// <exception cref="System.ArgumentException">Thrown when the format is null, empty or invalid.</exception>
     /// <example><code>let! dateOnly = "prop" &amp;= Parse.dateOnlyExact "yyyy-MM-dd"</code></example>
     let dateOnlyExact ([<StringSyntax("DateOnlyFormat")>] format:string) =
-        custom (fun element ->
+        validateFormat (nameof format) format
+            (fun x -> DateOnly.MinValue.ToString(x, CultureInfo.InvariantCulture))
+
+        stringError (fun element ->
             let string = element.GetString()
             match DateOnly.TryParseExact(string, format, CultureInfo.InvariantCulture, DateTimeStyles.None) with
             | true, dateOnly -> Ok dateOnly
-            | _ -> Error $"Expected a DateOnly string (%s{format})."
+            | _ -> Error $"Expected a DateOnly '%s{format}' string."
         ) ExpectedKind.String
 
-    /// <summary>Parses a string (ISO 8601) as <c>System.DateTime</c>.</summary>
+    /// <summary>Parses a string as <c>System.DateTime</c> with <c>DateTimeKind.Unspecified</c>.</summary>
+    /// <remarks>Expects an <c>ISO 8601</c> string without an offset or <c>Z</c>.</remarks>
     /// <example><code>let! dateTime = "prop" &amp;= Parse.dateTime</code></example>
     let dateTime =
-        custom (fun element ->
+        stringError (fun element ->
             match element.TryGetDateTime() with
-            | true, dateTime -> Ok dateTime
-            | _ -> Error "Expected a DateTime string."
+            | true, dateTime when dateTime.Kind = DateTimeKind.Unspecified -> Ok dateTime
+            | _ -> Error "Expected a local DateTime string."
         ) ExpectedKind.String
 
-    /// <summary>Parses a string (ISO 8601) as <c>System.DateTime</c> and converts it to UTC.</summary>
+    /// <summary>Parses a string as <c>System.DateTime</c> with <c>DateTimeKind.Utc</c>.</summary>
+    /// <remarks>Expects an <c>ISO 8601</c> string with an offset of <c>+00:00</c> or <c>Z</c>.</remarks>
     /// <example><code>let! dateTime = "prop" &amp;= Parse.dateTimeUtc</code></example>
     let dateTimeUtc =
-        custom (fun element ->
-            match element.TryGetDateTime() with
-            | true, dateTime -> Ok <| dateTime.ToUniversalTime()
-            | _ -> Error "Expected a DateTime string."
+        stringError (fun element ->
+            match element.TryGetDateTime(), element.TryGetDateTimeOffset() with
+            | (true, dateTime), (true, offset) when dateTime.Kind <> DateTimeKind.Unspecified && offset.Offset = TimeSpan.Zero -> Ok offset.UtcDateTime
+            | _ -> Error "Expected a UTC DateTime string."
         ) ExpectedKind.String
 
-    /// <summary>Parses a string as <c>System.DateTime</c> with a specific format.</summary>
+    /// <summary>Parses a string as <c>System.DateTime</c> with a specific format and <c>DateTimeKind.Unspecified</c>.</summary>
+    /// <remarks>Expects a string without an offset or <c>Z</c>.</remarks>
+    /// <exception cref="System.ArgumentException">Thrown when the format is null, empty or invalid.</exception>
     /// <example><code>let! dateTime = "prop" &amp;= Parse.dateTimeExact "yyyy-MM-dd HH:mm:ss"</code></example>
     let dateTimeExact ([<StringSyntax("DateTimeFormat")>] format:string) =
-        custom (fun element ->
+        validateFormat (nameof format) format
+            (fun x -> DateTime.MinValue.ToString(x, CultureInfo.InvariantCulture))
+
+        stringError (fun element ->
             let string = element.GetString()
             match DateTime.TryParseExact(string, format, CultureInfo.InvariantCulture, DateTimeStyles.None) with
-            | true, dateTime -> Ok dateTime
-            | _ -> Error $"Expected a DateTime string (%s{format})."
+            | true, dateTime when dateTime.Kind = DateTimeKind.Unspecified -> Ok dateTime
+            | _ -> Error $"Expected a local DateTime '%s{format}' string."
         ) ExpectedKind.String
 
-    /// <summary>Parses a string (ISO 8601) as <c>System.DateTimeOffset</c>.</summary>
+    /// <summary>Parses a string as <c>System.DateTimeOffset</c>.</summary>
+    /// <remarks>Expects an <c>ISO 8601</c> string with an offset or <c>Z</c>.</remarks>
     /// <example><code>let! dateTimeOffset = "prop" &amp;= Parse.dateTimeOffset</code></example>
     let dateTimeOffset =
-        custom (fun element ->
-            match element.TryGetDateTimeOffset() with
-            | true, dateTimeOffset -> Ok dateTimeOffset
+        stringError (fun element ->
+            match element.TryGetDateTime(), element.TryGetDateTimeOffset() with
+            | (true, dateTime), (true, offset) when dateTime.Kind <> DateTimeKind.Unspecified -> Ok offset
             | _ -> Error "Expected a DateTimeOffset string."
         ) ExpectedKind.String
 
-    /// <summary>Parses a string (ISO 8601) as <c>System.DateTimeOffset</c> and converts it to UTC.</summary>
+    /// <summary>Parses a string as <c>System.DateTimeOffset</c> in UTC.</summary>
+    /// <remarks>Expects an <c>ISO 8601</c> string with an offset of <c>+00:00</c> or <c>Z</c>.</remarks>
     /// <example><code>let! dateTimeOffset = "prop" &amp;= Parse.dateTimeOffsetUtc</code></example>
     let dateTimeOffsetUtc =
-        custom (fun element ->
-            match element.TryGetDateTimeOffset() with
-            | true, dateTimeOffset -> Ok <| dateTimeOffset.ToUniversalTime()
-            | _ -> Error "Expected a DateTimeOffset string."
+        stringError (fun element ->
+            match element.TryGetDateTime(), element.TryGetDateTimeOffset() with
+            | (true, dateTime), (true, offset) when dateTime.Kind <> DateTimeKind.Unspecified && offset.Offset = TimeSpan.Zero -> Ok offset
+            | _ -> Error "Expected a UTC DateTimeOffset string."
         ) ExpectedKind.String
 
     /// <summary>Parses a string as <c>System.DateTimeOffset</c> with a specific format.</summary>
-    /// <example><code>let! dateTimeOffset = "prop" &amp;= Parse.dateTimeOffsetExact "yyyy-MM-dd HH:mm:ss zzz"</code></example>
+    /// <remarks>Expects a string with an offset or <c>Z</c>. Use <c>K</c> in the format to match either, or <c>zzz</c> to match only an offset.</remarks>
+    /// <exception cref="System.ArgumentException">Thrown when the format is null, empty or invalid.</exception>
+    /// <example><code>let! dateTimeOffset = "prop" &amp;= Parse.dateTimeOffsetExact "yyyy-MM-ddTHH:mm:ssK"</code></example>
     let dateTimeOffsetExact ([<StringSyntax("DateTimeFormat")>] format:string) =
-        custom (fun element ->
+        validateFormat (nameof format) format
+            (fun x -> DateTimeOffset.MinValue.ToString(x, CultureInfo.InvariantCulture))
+
+        stringError (fun element ->
             let string = element.GetString()
-            match DateTimeOffset.TryParseExact(string, format, CultureInfo.InvariantCulture, DateTimeStyles.None) with
-            | true, dateTimeOffset -> Ok dateTimeOffset
-            | _ -> Error $"Expected a DateTimeOffset string (%s{format})."
+            match DateTime.TryParseExact(string, format, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal),
+                  DateTimeOffset.TryParseExact(string, format, CultureInfo.InvariantCulture, DateTimeStyles.None) with
+            | (true, dateTime), (true, offset) when dateTime.Kind <> DateTimeKind.Unspecified -> Ok offset
+            | _ -> Error $"Expected a DateTimeOffset '%s{format}' string."
         ) ExpectedKind.String
 
     /// <summary>Parses a number as <c>System.DateTimeOffset</c> from a Unix timestamp in seconds.</summary>
     /// <example><code>let! unixSeconds = "prop" &amp;= Parse.unixSeconds</code></example>
     let unixSeconds =
-        custom (fun element ->
+        stringError (fun element ->
             match element.TryGetInt64() with
-            | true, seconds -> Ok <| DateTimeOffset.FromUnixTimeSeconds(seconds)
-            | _ -> Error "Expected an int64 Unix timestamp (seconds)."
+            | true, s when s >= -62135596800L && s <= 253402300799L -> Ok <| DateTimeOffset.FromUnixTimeSeconds(s)
+            | true, _ -> Error "Unix timestamp was out of range."
+            | _ -> Error <| expected<int64> "number"
         ) ExpectedKind.Number
 
     /// <summary>Parses a number as <c>System.DateTimeOffset</c> from a Unix timestamp in milliseconds.</summary>
     /// <example><code>let! unixMilliseconds = "prop" &amp;= Parse.unixMilliseconds</code></example>
     let unixMilliseconds =
-        custom (fun element ->
+        stringError (fun element ->
             match element.TryGetInt64() with
-            | true, milliseconds -> Ok <| DateTimeOffset.FromUnixTimeMilliseconds(milliseconds)
-            | _ -> Error "Expected an int64 Unix timestamp (milliseconds)."
+            | true, ms when ms >= -62135596800000L && ms <= 253402300799999L -> Ok <| DateTimeOffset.FromUnixTimeMilliseconds(ms)
+            | true, _ -> Error "Unix timestamp was out of range."
+            | _ -> Error <| expected<int64> "number"
         ) ExpectedKind.Number
 
     // Other
@@ -438,17 +511,17 @@ module Parse =
     /// <summary>Parses a string as <c>System.Uri</c> with a specific <c>UriKind</c>.</summary>
     /// <example><code>let! uri = "prop" &amp;= Parse.uri UriKind.Absolute</code></example>
     let uri (kind:UriKind) =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetString()
             match Uri.TryCreate(string, kind) with
             | true, uri -> Ok uri
-            | _ -> Error $"Expected a Uri string (%O{kind})."
+            | _ -> Error $"Expected a Uri '%O{kind}' string."
         ) ExpectedKind.String
 
     /// <summary>Parses a string as <c>System.Version</c>.</summary>
     /// <example><code>let! version = "prop" &amp;= Parse.version</code></example>
     let version =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetString()
             match Version.TryParse(string) with
             | true, version -> Ok version
@@ -458,7 +531,7 @@ module Parse =
     /// <summary>Parses a string as <c>System.Net.IPAddress</c>.</summary>
     /// <example><code>let! ip = "prop" &amp;= Parse.ipAddress</code></example>
     let ipAddress =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetString()
             match IPAddress.TryParse(string) with
             | true, ip -> Ok ip
@@ -468,17 +541,17 @@ module Parse =
     /// <summary>Parses a string as <c>System.Net.Mail.MailAddress</c>.</summary>
     /// <example><code>let! email = "prop" &amp;= Parse.mailAddress</code></example>
     let mailAddress =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetString()
             match MailAddress.TryCreate(string) with
             | true, email -> Ok email
             | _ -> Error "Expected a MailAddress string."
         ) ExpectedKind.String
 
-    /// <summary>Parses a string (ISO 3166) as <c>System.Globalization.RegionInfo</c>.</summary>
+    /// <summary>Parses a string as <c>System.Globalization.RegionInfo</c>.</summary>
     /// <example><code>let! region = "prop" &amp;= Parse.regionInfo</code></example>
     let regionInfo =
-        custom (fun element ->
+        stringError (fun element ->
             let string = element.GetString()
             try Ok <| RegionInfo(string)
             with :? ArgumentException as exn -> Error exn.Message
@@ -495,80 +568,80 @@ module Parse =
             |> Error
 
     let inline private arr convert (Parser parse) : Parser<'r> =
-        customInternal (fun element ->
+        customError (fun element ->
             match element.GetArrayLength() with
-            | 0 -> Ok <| convert Array.empty
+            | 0 -> Ok <| convert [||]
             | length ->
-                let mutable error = false
+                let mutable errors = ListCollector<ParseError>()
                 let mutable enumerator = element.EnumerateArray()
+                let mutable success = true
                 let mutable i = 0
 
                 let items = Array.zeroCreate length
 
-                while not error && enumerator.MoveNext() do
+                while enumerator.MoveNext() do
                     match parse enumerator.Current with
-                    | Ok x -> items[i] <- x; i <- i + 1
-                    | Error _ -> error <- true
+                    | Ok x when success -> items[i] <- x
+                    | Ok _ -> ()
+                    | Error list ->
+                        success <- false
+                        for error in list do
+                            errors.Add(ParseError.withIndex i error)
+                    i <- i + 1
 
-                if error then
-                    element.EnumerateArray()
-                    |> List.ofSeq
-                    |> List.indexed
-                    |> List.collect (fun (i, element) ->
-                        match parse element with
-                        | Ok _ -> List.empty
-                        | Error list ->
-                            list
-                            |> List.map (ParseError.withIndex i)
-                    )
-                    |> Error
-                else Ok <| convert items
+                if success
+                then Ok <| convert items
+                else Error <| errors.Close()
         ) ExpectedKind.Array
 
-    /// <summary>Parses an array as <c>'r Microsoft.FSharp.Collections.seq</c>.</summary>
+    /// <summary>Parses an array as <c>'r Microsoft.FSharp.Core.array</c>.</summary>
     /// <remarks>Ignores null and invalid values.</remarks>
-    /// <example><code>let! seq = "prop" &amp;= Parse.choose Parse.int</code></example>
-    let choose (Parser parse) : Parser<'r seq> =
-        customInternal (fun element ->
-            element.EnumerateArray()
-            |> Seq.choose (fun element ->
-                match parse element with
-                | Ok x -> Some x
-                | Error _ -> None
-            )
-            |> Seq.toArray :> seq<_>
-            |> Ok
+    /// <example><code>let! array = "prop" &amp;= Parse.choose Parse.int</code></example>
+    let choose (Parser parse) : Parser<'r array> =
+        customError (fun element ->
+            let mutable items = Array.zeroCreate (element.GetArrayLength())
+            let mutable enumerator = element.EnumerateArray()
+            let mutable i = 0
+
+            while enumerator.MoveNext() do
+                match parse enumerator.Current with
+                | Ok x -> items[i] <- x; i <- i + 1
+                | Error _ -> ()
+
+            Array.Resize(&items, i)
+            Ok items
         ) ExpectedKind.Array
 
-    /// <summary>Parses an array as <c>'a Microsoft.FSharp.Collections.list</c>.</summary>
+    /// <summary>Parses an array as <c>'r Microsoft.FSharp.Collections.list</c>.</summary>
     /// <example><code>let! list = "prop" &amp;= Parse.list Parse.int</code></example>
-    let list parser = arr List.ofSeq parser
+    let list parser = arr List.ofArray parser
 
-    /// <summary>Parses an array as <c>'a Microsoft.FSharp.Core.array</c>.</summary>
+    /// <summary>Parses an array as <c>'r Microsoft.FSharp.Core.array</c>.</summary>
+    /// <remarks>Returns the underlying <c>array</c> without conversion or copying.</remarks>
     /// <example><code>let! array = "prop" &amp;= Parse.array Parse.int</code></example>
     let array parser = arr id parser
 
-    /// <summary>Parses an array as <c>Microsoft.FSharp.Collections.Set&lt;'a&gt;</c>.</summary>
+    /// <summary>Parses an array as <c>Microsoft.FSharp.Collections.Set&lt;'r&gt;</c>.</summary>
     /// <example><code>let! set = "prop" &amp;= Parse.set Parse.int</code></example>
     let set parser = arr Set.ofSeq parser
 
-    /// <summary>Parses an array as <c>System.Collections.Generic.HashSet&lt;'a&gt;</c>.</summary>
+    /// <summary>Parses an array as <c>System.Collections.Generic.HashSet&lt;'r&gt;</c>.</summary>
     /// <example><code>let! hashSet = "prop" &amp;= Parse.hashSet Parse.int</code></example>
     let hashSet parser = arr HashSet parser
 
-    /// <summary>Parses an array as <c>'a Microsoft.FSharp.Collections.seq</c>.</summary>
-    /// <example><code>let! seq = "prop" &amp;= Parse.seq Parse.int</code></example>
-    let seq parser = arr Seq.ofSeq parser
-
     /// <summary>Parses an array at a specific index.</summary>
+    /// <exception cref="System.ArgumentException">Thrown when the index is negative.</exception>
     /// <example><code>let! int = "prop" &amp;= Parse.index 0 Parse.int</code></example>
     let index n parser : Parser<'r> =
-        customInternal (fun (element:JsonElement) ->
+        if n < 0 then
+            invalidArg (nameof n) "Index was negative."
+
+        customError (fun element ->
             match element.GetArrayLength() with
-            | length when n >= 0 && length >= n + 1 -> parseIndex n parser element
+            | length when n < length -> parseIndex n parser element
             | _ ->
-                element
-                |> ParseError.invalidIndex n typeof<'r>
+                typeof<'r>
+                |> ParseError.index n
                 |> Error.list
         ) ExpectedKind.Array
 
@@ -579,98 +652,79 @@ module Parse =
     /// <summary>Parses the last element of an array.</summary>
     /// <example><code>let! int = "prop" &amp;= Parse.last Parse.int</code></example>
     let last parser : Parser<'r> =
-        customInternal (fun (element:JsonElement) ->
+        customError (fun element ->
             match element.GetArrayLength() with
-            | length when length > 0 -> parseIndex (length - 1) parser element
-            | _ ->
-                element
-                |> ParseError.invalidIndex 0 typeof<'r>
+            | 0 ->
+                typeof<'r>
+                |> ParseError.index 0
                 |> Error.list
+            | length -> parseIndex (length - 1) parser element
         ) ExpectedKind.Array
 
     // Key/Value
 
-    let inline private getDuplicateKeys (pairs:('k * 'v) seq) =
-        let seen = HashSet<'k>()
-        pairs
-        |> Seq.choose (fun (k, _) ->
-            if seen.Add(k) then None
-            else Some k
-        )
-        |> Seq.distinct
-        |> List.ofSeq
-
-    let inline private keyValue ([<InlineIfLambda>] convert) (Parser parse) : Parser<'r> =
-        customInternal (fun (element:JsonElement) ->
+    let inline private keyValue ([<InlineIfLambda>] create) ([<InlineIfLambda>] convert) (Parser parse) : Parser<'r> =
+        customError (fun element ->
             match element.GetPropertyCount() with
-            | 0 -> Ok <| convert Array.empty
+            | 0 -> Ok <| convert [||]
             | length ->
-                let mutable error = false
+                let mutable errors = ListCollector<ParseError>()
                 let mutable enumerator = element.EnumerateObject()
+                let mutable success = true
                 let mutable i = 0
 
                 let items = Array.zeroCreate length
 
-                while not error && enumerator.MoveNext() do
-                    let current = enumerator.Current
-                    match parse current.Value with
-                    | Ok x -> items[i] <- current.Name, x; i <- i + 1
-                    | Error _ -> error <- true
+                while enumerator.MoveNext() do
+                    let name = enumerator.Current.Name
+                    match parse enumerator.Current.Value with
+                    | Ok x when success -> items[i] <- create (name, x)
+                    | Ok _ -> ()
+                    | Error list ->
+                        success <- false
+                        for error in list do
+                            errors.Add(ParseError.withProp name error)
+                    i <- i + 1
 
-                if error then
-                    element.EnumerateObject()
-                    |> List.ofSeq
-                    |> List.collect (fun prop ->
-                        match parse prop.Value with
-                        | Ok _ -> List.empty
-                        | Error list ->
-                            list
-                            |> List.map (ParseError.withProp prop.Name)
-                    )
-                    |> Error
-                else
-                    match getDuplicateKeys items with
-                    | [] -> Ok <| convert items
-                    | keys ->
-                        keys
-                        |> List.map (fun key -> ParseError.duplicateKey key typeof<'r> element)
-                        |> Error
-        ) ExpectedKind.Object
+                if success
+                then Ok <| convert items
+                else Error <| errors.Close()
+            ) ExpectedKind.Object
 
-    /// <summary>Parses an object's properties as <c>Microsoft.FSharp.Collections.Map&lt;string, 'a&gt;</c>.</summary>
-    /// <remarks>Fails when duplicate keys are found.</remarks>
+    /// <summary>Parses an object's properties as <c>Microsoft.FSharp.Collections.Map&lt;string, 'r&gt;</c>.</summary>
+    /// <remarks>The last occurrence is chosen when duplicate properties exist.</remarks>
     /// <example><code>let! map = "prop" &amp;= Parse.map Parse.int</code></example>
-    let map parser = keyValue Map.ofSeq parser
+    let map parser = keyValue id Map.ofArray parser
 
-    /// <summary>Parses an object's properties as <c>System.Collections.Generic.IDictionary&lt;string, 'a&gt;</c>.</summary>
-    /// <remarks>Fails when duplicate keys are found.</remarks>
+    /// <summary>Parses an object's properties as <c>System.Collections.Generic.IDictionary&lt;string, 'r&gt;</c>.</summary>
+    /// <remarks>The last occurrence is chosen when duplicate properties exist.</remarks>
     /// <example><code>let! dict = "prop" &amp;= Parse.dict Parse.int</code></example>
-    let dict parser = keyValue dict parser
+    let dict parser = keyValue id dict parser
 
-    /// <summary>Parses an object's properties as <c>System.Collections.Generic.KeyValuePair&lt;string, 'a&gt;</c> <c>Microsoft.FSharp.Collections.seq</c>.</summary>
-    /// <remarks>Fails when duplicate keys are found.</remarks>
+    /// <summary>Parses an object's properties as <c>System.Collections.Generic.KeyValuePair&lt;string, 'r&gt; Microsoft.FSharp.Core.array</c>.</summary>
+    /// <remarks>Returns duplicate properties.</remarks>
     /// <example><code>let! keyValuePairs = "prop" &amp;= Parse.keyValuePairs Parse.int</code></example>
-    let keyValuePairs parser = keyValue (Seq.map KeyValuePair.Create) parser
+    let keyValuePairs parser = keyValue KeyValuePair id parser
 
-    /// <summary>Parses an object's properties as <c>string * 'a</c> <c>Microsoft.FSharp.Collections.seq</c>.</summary>
-    /// <remarks>Fails when duplicate keys are found.</remarks>
+    /// <summary>Parses an object's properties as <c>(string * 'r) Microsoft.FSharp.Core.array</c>.</summary>
+    /// <remarks>Returns duplicate properties.</remarks>
     /// <example><code>let! tuples = "prop" &amp;= Parse.tuples Parse.int</code></example>
-    let tuples parser = keyValue Seq.ofSeq parser
+    let tuples parser = keyValue id id parser
 
-    /// <summary>Parses an object's keys as <c>System.String</c> <c>Microsoft.FSharp.Collections.seq</c>.</summary>
-    /// <remarks>Fails when duplicate keys are found.</remarks>
+    /// <summary>Parses an object's keys as <c>System.String Microsoft.FSharp.Core.array</c>.</summary>
+    /// <remarks>Returns duplicate keys.</remarks>
     /// <example><code>let! keys = "prop" &amp;= Parse.keys</code></example>
-    let keys = keyValue (Seq.map fst) none
+    let keys = keyValue fst id none
 
     // Tuples
 
     let inline private tuple expected ([<InlineIfLambda>] fn) : Parser<'r> =
-        customInternal (fun (element:JsonElement) ->
+        customError (fun element ->
             match element.GetArrayLength() with
             | actual when actual = expected -> fn element
             | actual ->
                 element
-                |> ParseError.invalidTuple actual expected typeof<'r>
+                |> ParseError.details $"Expected a tuple of %i{expected}, but got %i{actual}." typeof<'r>
                 |> Error.list
         ) ExpectedKind.Array
 
@@ -731,43 +785,59 @@ module Parse =
     // One-of
 
     /// <summary>Parses an object based on a string discriminator property.</summary>
+    /// <exception cref="System.ArgumentException">Thrown when the name is null, no parsers are given, or a discriminator is duplicated.</exception>
     /// <example><code>let! x = Parse.oneOf "type" [ "a", a; "b", b ]</code></example>
-    let oneOf name parsers : Parser<'r> =
-        customInternal (fun element ->
-            let (Parser parse) = Prop.get name string
-            match parse element with
-            | Ok disc ->
-                let parser = List.tryFind (fun (key, _) -> key = disc) parsers
-                match parser with
-                | Some (_, Parser parse) -> parse element
-                | None ->
-                    element
-                    |> ParseError.missingParser disc typeof<'r>
+    let oneOf (name:string) parsers : Parser<'r> =
+        if isNull name then
+            invalidArg (nameof name) "Discriminator name was null."
+
+        if List.isEmpty parsers then
+            invalidArg (nameof parsers) "The parser list was empty."
+
+        let lookup = Dictionary<string, Parser<'r>>(StringComparer.Ordinal)
+        for key, parser in parsers do
+            if not (lookup.TryAdd(key, parser)) then
+                invalidArg (nameof parsers) $"Discriminator '%s{key}' was specified more than once."
+
+        customError (fun (element:JsonElement) ->
+            match element.TryGetProperty(name) with
+            | false, _ ->
+                typeof<string>
+                |> ParseError.required (JsonPath.prop name)
+                |> Error.list
+            | true, disc when not disc.isString ->
+                disc
+                |> ParseError.expected ExpectedKind.String (JsonPath.prop name) typeof<string>
+                |> Error.list
+            | true, disc ->
+                let value = disc.GetString()
+                match lookup.TryGetValue(value) with
+                | true, Parser parse -> parse element
+                | _ ->
+                    disc
+                    |> ParseError.prop name $"Unknown discriminator '%s{value}'." typeof<'r>
                     |> Error.list
-            | Error e -> Error e
         ) ExpectedKind.Object
 
     /// <summary>Parses an element by trying each <c>Parser</c> in order.</summary>
     /// <remarks>Returns on the first success.</remarks>
+    /// <exception cref="System.ArgumentException">Thrown when the list of parsers is empty.</exception>
     /// <example><code>let! x = Parse.attempt [ a; b ]</code></example>
     let attempt parsers : Parser<'r> =
+        if List.isEmpty parsers then
+            invalidArg (nameof parsers) "The parser list was empty."
+
         Parser (fun element ->
-            match parsers with
-            | [] ->
-                element
-                |> ParseError.emptyParsers typeof<'r>
-                |> Error.list
-            | _ ->
-                let rec loop errors = function
-                    | [] ->
-                        element
-                        |> ParseError.attempt errors typeof<'r>
-                        |> Error.list
-                    | Parser parse :: rest ->
-                        match parse element with
-                        | Ok x -> Ok x
-                        | Error _ -> loop (errors + 1) rest
-                loop 0 parsers
+            let rec loop errors = function
+                | [] ->
+                    element
+                    |> ParseError.details $"Tried %i{errors} parsers without success." typeof<'r>
+                    |> Error.list
+                | Parser parse :: rest ->
+                    match parse element with
+                    | Ok x -> Ok x
+                    | Error _ -> loop (errors + 1) rest
+            loop 0 parsers
         )
 
     // Misc
@@ -775,7 +845,7 @@ module Parse =
     /// <summary>Parses an optional value but returns a default value when null.</summary>
     /// <example><code>let! int = "prop" &amp;= Parse.nil Parse.int 1</code></example>
     let nil (Parser parse) x =
-        Parser (fun (element:JsonElement) ->
+        Parser (fun element ->
             match element.ValueKind with
             | Kind.Null -> Ok x
             | _ -> parse element
@@ -784,7 +854,7 @@ module Parse =
     /// <summary>Parses an optional value.</summary>
     /// <example><code>let! int = "prop" &amp;= Parse.option Parse.int</code></example>
     let option (Parser parse) =
-        Parser (fun (element:JsonElement) ->
+        Parser (fun element ->
             match element.ValueKind with
             | Kind.Null -> Ok None
             | _ ->
@@ -793,7 +863,7 @@ module Parse =
                 | Error e -> Error e
         )
 
-    /// <summary>Catches all errors.</summary>
+    /// <summary>Catches all parser errors, excluding exceptions.</summary>
     /// <example><code>let! int = "prop" &amp;= Parse.catch Parse.int</code></example>
     let catch (Parser parse) =
         Parser (fun element ->
@@ -811,8 +881,8 @@ module Parse =
                 match fn x with
                 | Ok x -> Ok x
                 | Error msg ->
-                    element
-                    |> ParseError.validation $"%A{x}" msg typeof<'r>
+                    typeof<'r>
+                    |> ParseError.invalid $"%A{x}" msg
                     |> Error.list
             | Error e -> Error e
         )
@@ -824,79 +894,43 @@ module Parse =
             match parse element with
             | Ok x when fn x -> Ok x
             | Ok x ->
-                element
-                |> ParseError.validation $"%A{x}" msg typeof<'r>
+                typeof<'r>
+                |> ParseError.invalid $"%A{x}" msg
                 |> Error.list
             | Error e -> Error e
         )
 
     /// <summary>Parses an exact value and returns <c>FSharp.Core.Unit</c>.</summary>
     /// <example><code>do! "prop" &amp;= Parse.exact Parse.int 1</code></example>
-    let exact (Parser parse) (expected:'a) =
+    let exact (Parser parse) (expected:'r) =
         Parser (fun element ->
             match parse element with
             | Ok x when x = expected -> Ok ()
             | Ok x ->
                 element
-                |> ParseError.expectedValue x expected typeof<'a>
+                |> ParseError.details $"Expected %A{expected}, but got %A{x}." typeof<'r>
                 |> Error.list
             | Error e -> Error e
         )
-
-    /// <summary>Creates a <c>Parser</c> that can reference itself.</summary>
-    /// <example><code>let! x = "prop" &amp;= Parse.self (fun self -> Parse.oneOf "type" [ "leaf", a; "branch", b self ])</code></example>
-    let self fn =
-        let self = ref (Parser (fun _ -> failwith "Uninitialized recursive parser."))
-        let parser = fn (Parser (fun element -> let (Parser parse) = self.Value in parse element))
-        self.Value <- parser
-        parser
-
-    /// <summary>Creates two <c>Parser</c> values that can reference each other.</summary>
-    /// <example>
-    /// <code>
-    ///     let valueParser, fieldParser =
-    ///         Parse.mutual (fun (valueParser, fieldParser) ->
-    ///             parser {
-    ///                 let! id = "id" &amp;= Parse.string
-    ///                 and! fields = "fields" &amp;= Parse.array fieldParser
-    ///                 return { Id = id; Fields = fields }
-    ///             },
-    ///             parser {
-    ///                 let! name = "name" &amp;= Parse.string
-    ///                 and! values = "values" &amp;= Parse.array valueParser
-    ///                 return { Name = name; Values = values }
-    ///             }
-    ///         )
-    /// </code>
-    /// </example>
-    let mutual fn =
-        let refA = ref (Parser (fun _ -> failwith "Uninitialized recursive parser."))
-        let refB = ref (Parser (fun _ -> failwith "Uninitialized recursive parser."))
-        let parserA = Parser (fun element -> let (Parser parse) = refA.Value in parse element)
-        let parserB = Parser (fun element -> let (Parser parse) = refB.Value in parse element)
-        let a, b = fn (parserA, parserB)
-        refA.Value <- a
-        refB.Value <- b
-        a, b
 
     // Json
 
     /// <summary>Parses an element's kind as <c>System.Text.Json.JsonValueKind</c>.</summary>
     /// <example><code>let! jsonValueKind = "prop" &amp;= Parse.kind</code></example>
-    let kind = custom (_.ValueKind >> Ok) ExpectedKind.Any
+    let kind = Parser (_.ValueKind >> Ok)
 
     /// <summary>Parses an element as <c>System.Text.Json.JsonElement</c>.</summary>
     /// <example><code>let! jsonElement = "prop" &amp;= Parse.element</code></example>
-    let element = custom (JsonElement.clone >> Ok) ExpectedKind.Any
+    let element = Parser (JsonElement.clone >> Ok)
 
     /// <summary>Parses an element's raw text as <c>System.String</c>.</summary>
     /// <example><code>let! string = "prop" &amp;= Parse.rawText</code></example>
-    let rawText = custom (_.GetRawText() >> Ok) ExpectedKind.Any
+    let rawText = customError (_.GetRawText() >> Ok) ExpectedKind.Any
 
     /// <summary>Parses an array's length as <c>System.Int32</c>.</summary>
     /// <example><code>let! int = "prop" &amp;= Parse.arrayLength</code></example>
-    let arrayLength = custom (_.GetArrayLength() >> Ok) ExpectedKind.Array
+    let arrayLength = customError (_.GetArrayLength() >> Ok) ExpectedKind.Array
 
     /// <summary>Parses an object's property count as <c>System.Int32</c>.</summary>
     /// <example><code>let! int = "prop" &amp;= Parse.propertyCount</code></example>
-    let propertyCount = custom (_.GetPropertyCount() >> Ok) ExpectedKind.Object
+    let propertyCount = customError (_.GetPropertyCount() >> Ok) ExpectedKind.Object

@@ -1,28 +1,31 @@
 namespace Farse
 
+open System
+
 [<AutoOpen>]
 module internal Builders =
 
-    type StringBuilder() =
+    type MultilineBuilder() =
 
-        member inline _.Yield(line:string) = Seq.singleton line
+        member inline _.Yield(line:string) =
+            List.singleton line
 
         member inline _.Yield(line:string option) =
             line
-            |> Option.map Seq.singleton
-            |> Option.defaultValue Seq.empty
+            |> Option.map List.singleton
+            |> Option.defaultValue []
 
-        member inline _.YieldFrom(lines:string seq) = lines
+        member inline _.YieldFrom(lines:string list) = lines
 
-        member inline _.Combine(a, b) = Seq.append a b
+        member inline _.Combine(a, b) = List.append a b
 
         member inline _.Delay([<InlineIfLambda>] fn) = fn ()
 
-        member inline _.Zero() = Seq.empty
+        member inline _.Zero() = []
 
         member inline _.Run(lines) =
             lines
-            |> Seq.filter String.isNotEmpty
+            |> List.filter !String.IsNullOrWhiteSpace
             |> String.concat "\n"
 
     type ResultBuilder() =
@@ -39,8 +42,8 @@ module internal Builders =
             | Ok a, Ok b -> Ok <| fn (a, b)
             | a, b ->
                 Error [
-                    match a with Error e -> yield! e | _ -> ()
-                    match b with Error e -> yield! e | _ -> ()
+                    yield! Error.toList a
+                    yield! Error.toList b
                 ]
 
         member inline _.Bind3Return(a, b, c, [<InlineIfLambda>] fn) =
@@ -48,9 +51,9 @@ module internal Builders =
             | Ok a, Ok b, Ok c -> Ok <| fn (a, b, c)
             | a, b, c ->
                 Error [
-                    match a with Error e -> yield! e | _ -> ()
-                    match b with Error e -> yield! e | _ -> ()
-                    match c with Error e -> yield! e | _ -> ()
+                    yield! Error.toList a
+                    yield! Error.toList b
+                    yield! Error.toList c
                 ]
 
         member inline _.Bind4Return(a, b, c, d, [<InlineIfLambda>] fn) =
@@ -58,10 +61,10 @@ module internal Builders =
             | Ok a, Ok b, Ok c, Ok d -> Ok <| fn (a, b, c, d)
             | a, b, c, d ->
                 Error [
-                    match a with Error e -> yield! e | _ -> ()
-                    match b with Error e -> yield! e | _ -> ()
-                    match c with Error e -> yield! e | _ -> ()
-                    match d with Error e -> yield! e | _ -> ()
+                    yield! Error.toList a
+                    yield! Error.toList b
+                    yield! Error.toList c
+                    yield! Error.toList d
                 ]
 
         member inline _.Bind5Return(a, b, c, d, e, [<InlineIfLambda>] fn) =
@@ -69,11 +72,11 @@ module internal Builders =
             | Ok a, Ok b, Ok c, Ok d, Ok e -> Ok <| fn (a, b, c, d, e)
             | a, b, c, d, e ->
                 Error [
-                    match a with Error e -> yield! e | _ -> ()
-                    match b with Error e -> yield! e | _ -> ()
-                    match c with Error e -> yield! e | _ -> ()
-                    match d with Error e -> yield! e | _ -> ()
-                    match e with Error e -> yield! e | _ -> ()
+                    yield! Error.toList a
+                    yield! Error.toList b
+                    yield! Error.toList c
+                    yield! Error.toList d
+                    yield! Error.toList e
                 ]
 
         member inline _.MergeSources(a, b) =
@@ -81,8 +84,8 @@ module internal Builders =
             | Ok a, Ok b -> Ok (a, b)
             | a, b ->
                 Error [
-                    match a with Error e -> yield! e | _ -> ()
-                    match b with Error e -> yield! e | _ -> ()
+                    yield! Error.toList a
+                    yield! Error.toList b
                 ]
 
         member inline _.MergeSources3(a, b, c) =
@@ -90,9 +93,9 @@ module internal Builders =
             | Ok a, Ok b, Ok c -> Ok (a, b, c)
             | a, b, c ->
                 Error [
-                    match a with Error e -> yield! e | _ -> ()
-                    match b with Error e -> yield! e | _ -> ()
-                    match c with Error e -> yield! e | _ -> ()
+                    yield! Error.toList a
+                    yield! Error.toList b
+                    yield! Error.toList c
                 ]
 
         member inline _.MergeSources4(a, b, c, d) =
@@ -100,10 +103,10 @@ module internal Builders =
             | Ok a, Ok b, Ok c, Ok d -> Ok (a, b, c, d)
             | a, b, c, d ->
                 Error [
-                    match a with Error e -> yield! e | _ -> ()
-                    match b with Error e -> yield! e | _ -> ()
-                    match c with Error e -> yield! e | _ -> ()
-                    match d with Error e -> yield! e | _ -> ()
+                    yield! Error.toList a
+                    yield! Error.toList b
+                    yield! Error.toList c
+                    yield! Error.toList d
                 ]
 
         member inline _.MergeSources5(a, b, c, d, e) =
@@ -111,21 +114,25 @@ module internal Builders =
             | Ok a, Ok b, Ok c, Ok d, Ok e -> Ok (a, b, c, d, e)
             | a, b, c, d, e ->
                 Error [
-                    match a with Error e -> yield! e | _ -> ()
-                    match b with Error e -> yield! e | _ -> ()
-                    match c with Error e -> yield! e | _ -> ()
-                    match d with Error e -> yield! e | _ -> ()
-                    match e with Error e -> yield! e | _ -> ()
+                    yield! Error.toList a
+                    yield! Error.toList b
+                    yield! Error.toList c
+                    yield! Error.toList d
+                    yield! Error.toList e
                 ]
 
         member inline _.Return(x) = Ok x
 
         member inline _.ReturnFrom(x) = x
 
+        member inline _.Using(resource:#IDisposable, [<InlineIfLambda>] fn) =
+            use resource = resource
+            fn resource
+
         member inline _.Delay([<InlineIfLambda>] fn) = fn ()
 
         member inline _.Zero() = Ok ()
 
-    let string = StringBuilder()
+    let multiline = MultilineBuilder()
 
     let result = ResultBuilder()

@@ -1,18 +1,47 @@
 namespace Farse
 
 open System
+open System.Text
 open System.Text.Json
 
 [<Struct>]
-type JsonPath = JsonPath of string
+type JsonPath = internal JsonPath of string
 
 module JsonPath =
+
+    // RFC 9535 member-name-shorthand, restricted to ASCII.
+    // Non-ASCII names fall back to brackets, which are always valid.
+    let private isShorthand (name:string) =
+        (Char.IsAsciiLetter(name[0]) || name[0] = '_')
+        && name |> Seq.forall (fun c -> Char.IsAsciiLetterOrDigit(c) || c = '_')
+
+    // RFC 9535 single-quoted string escaping.
+    let private escape (name:string) =
+        let sb = StringBuilder()
+        for c in name do
+            match c with
+            | '\\' -> sb.Append("\\\\")
+            | '\'' -> sb.Append("\\'")
+            | '\b' -> sb.Append("\\b")
+            | '\u000C' -> sb.Append("\\f")
+            | '\n' -> sb.Append("\\n")
+            | '\r' -> sb.Append("\\r")
+            | '\t' -> sb.Append("\\t")
+            | c when c < ' ' -> sb.Append($"\\u%04x{int c}")
+            | c -> sb.Append(c)
+            |> ignore
+        sb.ToString()
+
+    let internal segment = function
+        | name when String.IsNullOrEmpty(name) -> "['']"
+        | name when isShorthand name -> $".%s{name}"
+        | name -> $"['%s{escape name}']"
 
     let internal empty =
         JsonPath String.Empty
 
-    let internal prop name =
-        JsonPath $".%s{name}"
+    let internal prop (name:string) =
+        JsonPath (segment name)
 
     let internal index n =
         JsonPath $"[%i{n}]"
@@ -38,6 +67,7 @@ module internal Kind =
         | Kind.True | Kind.False -> "Bool"
         | Kind.Undefined -> "Undefined"
 
+/// <summary>Represents the expected <c>JsonValueKind</c> of a <c>JsonElement</c>, excluding <c>Undefined</c>.</summary>
 [<RequireQualifiedAccess>]
 type ExpectedKind =
     | Any
@@ -47,18 +77,8 @@ type ExpectedKind =
     | Number
     | Object
     | String
-    | Undefined
 
 module internal ExpectedKind =
-
-    let fromKind = function
-        | Kind.Array -> ExpectedKind.Array
-        | Kind.Null -> ExpectedKind.Null
-        | Kind.Number -> ExpectedKind.Number
-        | Kind.Object -> ExpectedKind.Object
-        | Kind.String -> ExpectedKind.String
-        | Kind.True | Kind.False -> ExpectedKind.Bool
-        | Kind.Undefined -> ExpectedKind.Undefined
 
     let asString = function
         | ExpectedKind.Any -> "Any"
@@ -68,13 +88,3 @@ module internal ExpectedKind =
         | ExpectedKind.Number -> "Number"
         | ExpectedKind.Object -> "Object"
         | ExpectedKind.String -> "String"
-        | ExpectedKind.Undefined -> "Undefined"
-
-[<AutoOpen>]
-module internal Article =
-
-    [<Literal>]
-    let A = "a"
-
-    [<Literal>]
-    let An = "an"

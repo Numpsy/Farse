@@ -1,13 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
         <AssemblyName>Farse</AssemblyName>
-        <Authors>Tommi Lilja</Authors>
+        <Authors>Tommi Lilja and contributors</Authors>
         <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
         <Copyright>Copyright © Tommi Lilja 2026</Copyright>
         <DebugType>embedded</DebugType>
-        <Description>Simple, explicit JSON parsing for F# using System.Text.Json.</Description>
+        <Description>Simple, explicit JSON parsing for F#.</Description>
         <EmbedAllSources>true</EmbedAllSources>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Nullable>enable</Nullable>
         <PackageIcon>farse-64.png</PackageIcon>
         <PackageId>Farse</PackageId>
         <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
@@ -20,17 +21,17 @@
         <RootNamespace>Farse</RootNamespace>
         <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
         <Title>Farse</Title>
-        <Version>0.14.1</Version>
     </PropertyGroup>
     <ItemGroup>
         <Compile Include="Types.fs" />
-        <Compile Include="Internal.fs" />
-        <Compile Include="Builders.fs" />
+        <Compile Include="Internal\Common.fs" />
+        <Compile Include="Internal\ActivePatterns.fs" />
+        <Compile Include="Internal\Builders.fs" />
         <Compile Include="ParserError.fs" />
         <Compile Include="Parser.fs"/>
         <Compile Include="ParserBuilder.fs" />
-        <Compile Include="Prop.fs" />
         <Compile Include="Parse.fs" />
+        <Compile Include="Prop.fs" />
         <Compile Include="Operators.fs" />
         <Compile Include="Extensions.fs" />
         <Compile Include="Json.fs" />
@@ -43,5 +44,8 @@
     <ItemGroup>
         <PackageReference Include="System.Text.Json" Version="9.0.0" />
         <PackageReference Update="FSharp.Core" Version="8.0.100" />
+    </ItemGroup>
+    <ItemGroup>
+        <InternalsVisibleTo Include="Farse.Tests" />
     </ItemGroup>
 </Project>

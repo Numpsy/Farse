@@ -1,17 +1,36 @@
 namespace Farse
 
-open System
+open System.Text.Encodings.Web
 open System.Text.Json
 
 [<AutoOpen>]
-module internal Internal =
+module internal Common =
+
+    let inline (!) x y = x y |> not
 
     module JsonDocumentOptions =
 
-        let preset =
+        let Default =
             JsonDocumentOptions (
                 AllowTrailingCommas = true,
                 CommentHandling = JsonCommentHandling.Skip
+            )
+
+    module JsonWriterOptions =
+
+        let indented =
+            JsonWriterOptions (
+                Indented = true,
+                IndentSize = 4,
+                NewLine = "\n",
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                SkipValidation = true
+            )
+
+        let raw =
+            JsonWriterOptions (
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                SkipValidation = true
             )
 
     type JsonElement with
@@ -25,14 +44,15 @@ module internal Internal =
         member inline this.isNullOrUndefined =
             this.ValueKind = Kind.Null || this.ValueKind = Kind.Undefined
 
-        member inline this.isNotNull =
-            this.ValueKind <> Kind.Null
+        member inline this.isString =
+            this.ValueKind = Kind.String
 
     module JsonElement =
 
         let inline tryGetValue (e:JsonElement) =
             match e.ValueKind with
-            | Kind.Null | Kind.Undefined | Kind.Object | Kind.Array -> None
+            | Kind.Undefined | Kind.Object | Kind.Array -> None
+            | Kind.Null -> Some "null"
             | _ -> Some <| e.GetRawText()
 
         // Undefined elements are not clonable.
@@ -43,9 +63,10 @@ module internal Internal =
 
     module String =
 
-        let inline isNotEmpty string =
-            String.IsNullOrWhiteSpace(string)
-            |> not
+        let inline nullable string =
+            match string with
+            | null -> "null"
+            | string -> string
 
         let inline indent n (string:string) =
             string.Split('\n')
@@ -75,48 +96,47 @@ module internal Internal =
             | "Object" -> "obj"
             | name -> name
 
-        let private fromGenericType args = function
-            | "FSharpOption" -> $"%s{args} option"
-            | "FSharpList" -> $"%s{args} list"
-            | "FSharpSet" -> $"%s{args} Set"
-            | "FSharpMap" -> $"Map<%s{args}>"
-            | "FSharpResult" -> $"Result<%s{args}>"
-            | "IEnumerable" -> $"%s{args} seq"
-            | "Tuple" -> $"""(%s{args.Replace(", ", " * ")})"""
-            | name -> $"%s{name}<%s{args}>"
+        let private fromGenericType (args:string array) name =
+            let first = args[0]
+            let joined = String.concat ", " args
 
-        let rec getName type' =
-            match type' with
+            match name with
+            | "FSharpOption" -> $"%s{first} option"
+            | "FSharpValueOption" -> $"%s{first} voption"
+            | "FSharpList" -> $"%s{first} list"
+            | "FSharpSet" -> $"%s{first} Set"
+            | "FSharpMap" -> $"Map<%s{joined}>"
+            | "FSharpResult" -> $"Result<%s{joined}>"
+            | "IEnumerable" -> $"%s{first} seq"
+            | "Tuple" -> $"""(%s{String.concat " * " args})"""
+            | "ValueTuple" -> $"""struct (%s{String.concat " * " args})"""
+            | _ -> $"%s{name}<%s{joined}>"
+
+        let rec getName = function
             | x when x = typeof<unit> -> "unit"
             | x when x.IsArray -> $"%s{getName (x.GetElementType())} array"
-            | x when x.IsGenericType ->
+            | x when x.IsGenericType && x.Name.IndexOf('`') >= 0 ->
                 let name = x.Name.Substring(0, x.Name.IndexOf('`'))
                 let args =
                     x.GetGenericArguments()
                     |> Array.map getName
-                    |> String.concat ", "
 
                 fromGenericType args name
             | x -> fromType x.Name
 
+        // Currently only used for numbers.
+        let inline articleOf<'a> =
+            match typeof<'a>.Name with
+            | "Int16" | "Int32" | "Int64" | "Int128" | "SByte" -> "an"
+            | _ -> "a"
+
     module Error =
+
+        let inline toList x =
+            match x with
+            | Ok _ -> []
+            | Error x -> x
 
         let inline list x =
             List.singleton x
             |> Error
-
-    module Seq =
-
-        let inline ofSeq x =
-            x :> seq<_>
-
-    [<AutoOpen>]
-    module ActivePatterns =
-
-        let (|Equals|_|) actual expected =
-            expected = ExpectedKind.fromKind actual
-
-        let (|Prop|Path|) (string:string) =
-            if string.Contains('.')
-            then Path (string.Split('.', StringSplitOptions.RemoveEmptyEntries))
-            else Prop string
